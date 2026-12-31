@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/app_log.dart';
 
@@ -254,8 +255,67 @@ abstract class LocationProvider {
   /// lokasi eksplisit agar tidak memakai cache lama.
   Future<LocationFix> currentFix({bool forceRefresh = false});
 
-  /// Reverse geocoding dari koordinat → nama tempat & landmark terdekat.
+  /// Reverse geocoding dari koordinat ke nama tempat & landmark terdekat.
   Future<PlaceInfo?> placeName(LocationFix fix, {bool forceRefresh = false});
+}
+
+/// Penyimpanan cache lokasi lokal (untuk mode offline).
+abstract class LocationCacheStore {
+  Future<void> saveFix(LocationFix fix);
+  Future<LocationFix?> loadFix();
+  Future<void> savePlace(LocationFix fix, PlaceInfo place);
+  Future<({LocationFix fix, PlaceInfo place})?> loadPlace();
+}
+
+class SharedPrefsLocationCacheStore implements LocationCacheStore {
+  static const _fixKey = 'lentera_last_fix_v1';
+  static const _placeKey = 'lentera_last_place_v1';
+  static const _placeFixKey = 'lentera_last_place_fix_v1';
+
+  @override
+  Future<void> saveFix(LocationFix fix) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_fixKey, jsonEncode(fix.toJson()));
+  }
+
+  @override
+  Future<LocationFix?> loadFix() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_fixKey);
+    if (raw == null) return null;
+    try {
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      return LocationFix.fromJson(json).copyWith(isFromCache: true);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> savePlace(LocationFix fix, PlaceInfo place) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_placeKey, jsonEncode(place.toJson()));
+    await prefs.setString(_placeFixKey, jsonEncode(fix.toJson()));
+  }
+
+  @override
+  Future<({LocationFix fix, PlaceInfo place})?> loadPlace() async {
+    final prefs = await SharedPreferences.getInstance();
+    final rawPlace = prefs.getString(_placeKey);
+    final rawFix = prefs.getString(_placeFixKey);
+    if (rawPlace == null || rawFix == null) return null;
+    try {
+      final place = PlaceInfo.fromJson(
+        jsonDecode(rawPlace) as Map<String, dynamic>,
+      );
+      final fix = LocationFix.fromJson(
+        jsonDecode(rawFix) as Map<String, dynamic>,
+      ).copyWith(isFromCache: true);
+      return (fix: fix, place: place);
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -270,13 +330,15 @@ class DeviceLocationService implements LocationProvider {
     this._refinementWindow = const Duration(seconds: 3),
     DateTime Function()? clock,
     bool? fallbackIpOnEmulatorDefault,
+    LocationCacheStore? cacheStore,
   })  : _httpFactory = httpFactory ?? http.Client.new,
         _clock = clock ?? DateTime.now,
         _fallbackIpOnEmulatorDefault =
-            fallbackIpOnEmulatorDefault ?? kDebugMode;
+            fallbackIpOnEmulatorDefault ?? kDebugMode,
+        // ignore: prefer_initializing_formals
+        _cacheStore = cacheStore;
 
   static const _freshCacheMaxAge = Duration(seconds: 60);
-  static const _placeCacheMaxAge = Duration(minutes: 2);
   static const _maxFreshCacheAccuracyMeters = 100.0;
   static const _targetAccuracyMeters = 25.0;
   static const _refinementThresholdMeters = 120.0;
@@ -289,8 +351,10 @@ class DeviceLocationService implements LocationProvider {
   final Duration _refinementWindow;
   final DateTime Function() _clock;
   final bool _fallbackIpOnEmulatorDefault;
+  final LocationCacheStore? _cacheStore;
+  Future<void>? _restoreFuture;
 
-  // ── Cache in-memory ──
+  // Cache in-memory (juga dipersist ke disk untuk mode offline).
   LocationFix? _cachedFix;
   PlaceInfo? _cachedPlace;
   LocationFix? _cachedPlaceFix;
@@ -299,12 +363,51 @@ class DeviceLocationService implements LocationProvider {
   LocationFix? get lastKnownFix => _cachedFix;
   PlaceInfo? get lastKnownPlace => _cachedPlace;
 
+  Future<void> _ensureRestored() {
+    final store = _cacheStore;
+    if (store == null) return Future.value();
+    return _restoreFuture ??= () async {
+      try {
+        final savedFix = await store.loadFix();
+        if (savedFix != null && _cachedFix == null) _cachedFix = savedFix;
+        final savedPlace = await store.loadPlace();
+        if (savedPlace != null && _cachedPlace == null) {
+          _cachedPlace = savedPlace.place;
+          _cachedPlaceFix = savedPlace.fix;
+        }
+      } catch (e) {
+        AppLog.d('Location', 'Gagal memuat cache lokasi: ${e.runtimeType}');
+      }
+    }();
+  }
+
+  Future<void> _persistFix(LocationFix fix) async {
+    final store = _cacheStore;
+    if (store == null || fix.isApproximateIp) return;
+    try {
+      await store.saveFix(fix);
+    } catch (e) {
+      AppLog.d('Location', 'Gagal simpan cache lokasi: ${e.runtimeType}');
+    }
+  }
+
+  Future<void> _persistPlace(LocationFix fix, PlaceInfo place) async {
+    final store = _cacheStore;
+    if (store == null) return;
+    try {
+      await store.savePlace(fix, place);
+    } catch (e) {
+      AppLog.d('Location', 'Gagal simpan cache tempat: ${e.runtimeType}');
+    }
+  }
+
   // ────────────────────────────────────────────────────────────────────────────
   //  GPS FIX
   // ────────────────────────────────────────────────────────────────────────────
 
   @override
   Future<LocationFix> currentFix({bool forceRefresh = false}) async {
+    await _ensureRestored();
     await _ensurePermission();
 
     if (!forceRefresh &&
@@ -333,8 +436,11 @@ class DeviceLocationService implements LocationProvider {
           fix = ipFix;
         }
       }
-      if (!fix.isApproximateIp) _cachedFix = fix;
-      AppLog.d('Location', 'GPS fix diperoleh (±${fix.accuracyMeters.round()}m)');
+      if (!fix.isApproximateIp) {
+        _cachedFix = fix;
+        await _persistFix(fix);
+      }
+      AppLog.d('Location', 'GPS fix diperoleh (${fix.accuracyMeters.round()}m)');
       return fix;
     } on TimeoutException {
       final ipFix = await fetchIpLocationFallback();
@@ -612,6 +718,7 @@ class DeviceLocationService implements LocationProvider {
   /// Fallback ke lokasi tersimpan terakhir dengan mempertahankan timestamp
   /// aslinya dan menandai [isFromCache] = true.
   Future<LocationFix> _fallbackToLastKnown(LocationException fallback) async {
+    await _ensureRestored();
     LocationFix? candidate = _cachedFix?.copyWith(isFromCache: true);
 
     try {
@@ -676,11 +783,11 @@ class DeviceLocationService implements LocationProvider {
     LocationFix fix, {
     bool forceRefresh = false,
   }) async {
+    await _ensureRestored();
     if (!forceRefresh &&
         _cachedPlace != null &&
         _cachedPlaceFix != null &&
-        _isNearby(fix, _cachedPlaceFix!) &&
-        _clock().difference(_cachedPlace!.timestamp) <= _placeCacheMaxAge) {
+        _isNearby(fix, _cachedPlaceFix!)) {
       return _cachedPlace;
     }
 
@@ -728,9 +835,18 @@ class DeviceLocationService implements LocationProvider {
       timestamp: _clock(),
     );
 
-    if (combined.isEmpty) return null;
+    if (combined.isEmpty) {
+      // Offline/fail: pakai cache tersimpan bila masih di area yang sama.
+      if (_cachedPlace != null &&
+          _cachedPlaceFix != null &&
+          _isNearby(fix, _cachedPlaceFix!)) {
+        return _cachedPlace;
+      }
+      return null;
+    }
     _cachedPlace = combined;
     _cachedPlaceFix = fix;
+    await _persistPlace(fix, combined);
     return combined;
   }
 

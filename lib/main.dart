@@ -36,7 +36,9 @@ Future<void> main() async {
   await initializeDateFormatting('id_ID');
   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
 
-  final locationService = DeviceLocationService();
+  final locationService = DeviceLocationService(
+    cacheStore: SharedPrefsLocationCacheStore(),
+  );
 
   final tts = TtsService();
 

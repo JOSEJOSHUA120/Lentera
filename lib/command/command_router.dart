@@ -104,6 +104,24 @@ class CommandRouter {
   static final _knowledge = RegExp(
       r'^(?:mengapa|kenapa|jelaskan|apa itu|apa penyebab|bagaimana (?:proses|cara|terjadinya))\b');
 
+  /// Pencarian tempat/tujuan (bukan "lokasi saya") agar diteruskan ke AI.
+  static final _placeSearch = RegExp(
+    r'\b(?:restoran|rumah makan|warung|kafe|cafe|kedai|hotel|penginapan|'
+    r'rumah sakit|klinik|apotek|apotek|masjid|mushola|gereja|sekolah|kampus|'
+    r'universitas|kantor|bank|atm|spbu|pom bensin|minimarket|supermarket|'
+    r'toko|mall|pasar|bandara|stasiun|terminal|halte|parkir|wisata|'
+    r'terdekat|di sekitar|sekitar sini|arah ke|rute ke|jalan ke|tujuan)\b',
+  );
+
+  static bool _looksLikePlaceSearch(String t) {
+    // "lokasi/posisi/alamat saya" tetap diperlakukan sebagai lokasi sendiri.
+    final self = RegExp(r'\b(?:saya|aku|kita|gue|gw)\b').hasMatch(t);
+    if (_placeSearch.hasMatch(t)) return !self || RegExp(r'\bterdekat\b').hasMatch(t);
+    // "cari lokasi ..." tanpa kata diri biasanya mencari tempat.
+    if (RegExp(r'^(?:cari|carikan|temukan)\b').hasMatch(t) && !self) return true;
+    return false;
+  }
+
   /// Perintah pendek yang harus persis sama.
   static const _exact = <String, Command>{
     'ai': SwitchModeCommand(AppMode.ai),
@@ -163,7 +181,14 @@ class CommandRouter {
     final table = mode == AppMode.basic ? _basicLoose : _basicStrict;
     for (final entry in table.entries) {
       for (final re in entry.value) {
-        if (re.hasMatch(t)) return BasicCommand(entry.key);
+        if (re.hasMatch(t)) {
+          // Jangan tangkap pencarian tempat (restoran/lokasi tujuan) sebagai
+          // "lokasi saya" — teruskan ke AI agar bisa menjawab bebas.
+          if (entry.key == BasicIntent.location && _looksLikePlaceSearch(t)) {
+            break;
+          }
+          return BasicCommand(entry.key);
+        }
       }
     }
 
@@ -195,11 +220,22 @@ class CommandRouter {
     ],
     BasicIntent.location: [
       RegExp(r'^(?:lokasi|posisi|alamat)$'),
-      RegExp(r'\b(?:cek|info|lihat|beritahu|tahu|cari)\s+(?:lokasi|posisi|alamat)\b'),
-      RegExp(r'\b(?:di\s*mana|dimana)\s+(?:lokasi|posisi|letak|tempat)?\s*(?:saya|aku|kita)\b'),
+      RegExp(
+        r'\b(?:cek|info|lihat|beritahu|tahu)\s+(?:lokasi|posisi|alamat)\b',
+      ),
+      RegExp(
+        r'\bcari\s+(?:lokasi|posisi|alamat)\s+(?:saya|aku|kita|saat ini|sekarang|terkini)\b',
+      ),
+      RegExp(
+        r'\b(?:di\s*mana|dimana)\s+(?:lokasi|posisi|letak|tempat)?\s*(?:saya|aku|kita)\b',
+      ),
       RegExp(r'\b(?:di\s*mana|dimana)\s+(?:ini|sekarang)\b'),
-      RegExp(r'\b(?:lokasi|posisi|alamat)\s+(?:saya|aku|saat ini|sekarang|terkini)\b'),
-      RegExp(r'\b(?:saya|aku|kita)\s+(?:(?:sekarang|saat ini)\s+)?(?:sedang\s+|lagi\s+)?(?:ada\s+|berada\s+)?di\s*mana\b'),
+      RegExp(
+        r'\b(?:lokasi|posisi|alamat)\s+(?:saya|aku|saat ini|sekarang|terkini)\b',
+      ),
+      RegExp(
+        r'\b(?:saya|aku|kita)\s+(?:(?:sekarang|saat ini)\s+)?(?:sedang\s+|lagi\s+)?(?:ada\s+|berada\s+)?di\s*mana\b',
+      ),
       RegExp(r'\b(?:ini|sekarang)\s+(?:ada\s+)?di\s*mana\b'),
       RegExp(r'\b(?:ini\s+)?(?:di\s+)?(?:jalan|daerah|wilayah)\s+apa\b'),
     ],

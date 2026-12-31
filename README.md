@@ -1,47 +1,150 @@
 # LENTERA
-Layanan Informasi Harian Ramah Akses bagi Tunanetra (Flutter, Android).
 
-> **Jangan commit `.env` / `.env.old` ke Git. Jangan paste API key ke chat atau screenshot.**
-> Key Gemini lama pernah tertulis di `.env.example`: **cabut (revoke)** di Google AI Studio.
-> `.env` ikut terbungkus di dalam APK (asset), jadi jangan bagikan APK berisi key Anda.
+**Layanan Informasi Harian Ramah Akses bagi Tunanetra**  
+Aplikasi asisten suara berbasis Flutter (Android) yang membantu penyandang tunanetra mengakses informasi harian secara mandiri melalui perintah suara Bahasa Indonesia.
 
-## Menjalankan
-1. Ekstrak ke folder baru. Rename `.env` lama (berisi key Gemini) menjadi `.env.old` bila masih ingin disimpan.
-2. Di ZIP ini `.env` sudah disalin dari `.env.example`.
-3. Isi `NVIDIA_API_KEY` di `.env` (dari build.nvidia.com).
-4. Verifikasi key dan model (opsional, sebelum `flutter run`):
+---
+
+## Ringkasan
+
+LENTERA dirancang dengan prinsip *voice-first* dan aksesibilitas: antarmuka kontras tinggi, teks besar rata tengah, umpan balik suara (TTS), serta kendali mikrofon yang sederhana. Aplikasi menyediakan dua mode:
+
+- **Mode Dasar** — informasi harian lokal/cepat (jam, tanggal, lokasi, cuaca) tanpa bergantung AI cloud.
+- **Mode AI** — menjawab pertanyaan dalam cakupan terbatas melalui NVIDIA NIM, dengan respons singkat yang ramah dibacakan.
+
+## Fitur Utama
+
+- **Perintah suara Bahasa Indonesia** — jam, hari/tanggal/tahun, lokasi, cuaca, ganti mode, bantuan.
+- **TTS & STT** — jawaban dibacakan otomatis (`flutter_tts`) dan perintah dikenali lewat `speech_to_text`.
+- **Lokasi akurat** — izin lokasi diminta saat dibutuhkan, GPS presisi multi-sampel, reverse geocoding OpenGeocoding dengan fallback Nominatim, cache lokasi.
+- **Cuaca real-time** — cuaca/suhu/peluang hujan berdasarkan koordinat pengguna (Open-Meteo).
+- **Kontrol mikrofon suara** — “matikan/hidupkan mic/mikrofon/microfon”, *double-tap* untuk membatalkan dengar/proses.
+- **Aksesibilitas** — teks rata tengah, kontras tinggi, target sentuh besar, haptik, status loading/error yang jelas.
+- **Mode AI aman** — dibatasi 4 topik: cuaca/suhu hari ini, matematika dasar, informasi umum singkat, berita positif terbaru. Pertanyaan di luar topik ditolak sopan.
+
+## Teknologi
+
+| Komponen | Teknologi |
+|---|---|
+| Framework | Flutter (Dart), Android |
+| STT / TTS | `speech_to_text`, `flutter_tts` |
+| Lokasi | `geolocator`, `permission_handler`, OpenGeocoding + Nominatim (OSM) |
+| Cuaca | Open-Meteo API |
+| AI (opsional) | NVIDIA NIM API (`nvidia/nemotron-3-turbo`) |
+| Konfigurasi | `.env` (di-load via `flutter_dotenv`) |
+
+## Struktur Proyek (ringkas)
+
+```text
+lib/
+  main.dart                 # Entry point, load .env, inisialisasi service
+  app.dart                  # Root app
+  core/                     # Konfigurasi, pesan, util teks/suara
+  command/                  # Router & NLP perintah suara
+  services/                 # Lokasi, cuaca, AI, waktu
+  state/                    # Controller/state alur suara
+  ui/                       # Layar & widget aksesibel
+  voice/                    # STT/TTS adapter
+assets/                     # Gambar, font, constraints AI
+test/                       # Unit & widget tests
+docs/                       # Presentasi/dokumen
 ```
+
+## Prasyarat
+
+- Flutter SDK (sesuai `environment` di `pubspec.yaml`)
+- Android SDK / perangkat Android (minSdk sesuai konfigurasi proyek)
+- API key (opsional sesuai fitur):
+  - **NVIDIA API Key** untuk Mode AI
+  - **OpenGeocoding API Key** untuk geocoding alamat presisi (ada fallback Nominatim)
+
+## Mulai Cepat
+
+### 1. Clone & pasang dependensi
+
+```bash
+git clone https://github.com/JOSEJOSHUA120/Lentera.git
+cd Lentera
+flutter pub get
+```
+
+### 2. Siapkan environment
+
+Salin contoh env lalu isi nilai yang diperlukan:
+
+```bash
+copy .env.example .env
+```
+
+Isi `.env`:
+
+```env
+NVIDIA_API_KEY=isi_api_key_nvidia
+NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
+NVIDIA_LLM_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
+NVIDIA_STT_MODEL=
+NVIDIA_TTS_MODEL=
+AI_DAILY_LIMIT=200
+
+OPENGEOCODING_API_KEY=isi_api_key_opengeocoding
+```
+
+> **Catatan:** `.env` tidak boleh di-commit. Jangan bagikan API key atau APK yang berisi `.env`.
+
+### 3. Jalankan aplikasi
+
+```bash
+flutter clean
+flutter pub get
+flutter run
+```
+
+> Hot reload tidak memuat ulang `.env`. Jika mengubah `.env`, jalankan ulang aplikasi.
+
+### 4. (Opsional) Verifikasi key NVIDIA
+
+```bash
 curl -X POST https://integrate.api.nvidia.com/v1/chat/completions \
-  -H "Authorization: Bearer KEY_ANDA" -H "Content-Type: application/json" \
-  -d '{"model":"nvidia/nemotron-3.5-lightning-30b-a3b","messages":[{"role":"user","content":"10 + 10"}],"chat_template_kwargs":{"enable_thinking":false}}'
+  -H "Authorization: Bearer $NVIDIA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"nvidia/nemotron-3.5-lightning-30b-a3b","messages":[{"role":"user","content":"10 + 10"}]}'
 ```
-   Jawaban berisi `20` = valid. 401/403 = key salah. 404/410 = model salah atau sudah dihentikan. Timeout = jaringan.
-5. `flutter clean`
-6. `flutter pub get`
-7. `flutter run` (hot reload tidak membaca ulang `.env`)
-8. Di Mode AI ucapkan "10 tambah 10" → dijawab "20".
-9. Jika gagal, lihat log `[NVIDIA] status=... body=...`.
 
-Daftar model yang tersedia: `curl https://integrate.api.nvidia.com/v1/models -H "Authorization: Bearer KEY_ANDA"`
+Respons berisi `20` menandakan key/model valid.
 
-Membuat .rar: WinRAR → klik kanan folder `Lentera3` → Add to archive → RAR. Hapus `.env` dan `.env.old` dulu jika akan dibagikan.
+## Contoh Perintah Suara
 
-## Perintah suara
-jam berapa · hari apa · tanggal berapa · lokasi saya · cuaca hari ini · AI · mode dasar ·
-sebelumnya · berikutnya · ulangi · yang kedua · baca · berhenti · lanjut · kembali satu kalimat ·
-perlambat · percepat · coba lagi / muat ulang · batalkan · buka pengaturan lokasi · bantuan
+| Kebutuhan | Contoh ucapan |
+|---|---|
+| Waktu/tanggal | “Jam berapa sekarang?”, “Hari ini hari apa?”, “Tanggal berapa sekarang?” |
+| Lokasi | “Di mana lokasi saya?”, “Alamat lengkap saya” |
+| Cuaca | “Cuaca hari ini”, “Apakah hari ini hujan?” |
+| Mode | “Ganti ke Mode AI”, “Ganti ke Mode Dasar” |
+| Mikrofon | “Matikan mikrofon”, “Hidupkan mic”, “Matikan microfon” |
+| Bantuan | “Bantuan” |
 
-Mikrofon tidak aktif saat aplikasi berbicara: ketuk layar untuk menyela, lalu ucapkan perintah.
+**Tips:** mikrofon tidak aktif saat aplikasi sedang berbicara. Ketuk layar dua kali untuk membatalkan, lalu ucapkan perintah.
 
-## Perbedaan dari spesifikasi
-- Nama file/class mengikuti kode asli (`command/command_router.dart`, `VoiceStatus`, `VoiceOrb`, dll).
-- UI tidak diubah, sehingga **tidak ada** tombol Coba Lagi/Batalkan/Muat Ulang/Pilih Lokasi/Pengaturan Lokasi, state `disabled` (ikon mic_off), ikon loading 50×40, atau kutipan baru. Fungsinya lewat ketuk/suara ("pilih lokasi" belum ada).
-- Ukuran loading tetap seperti asli (44 px; ikon 52 px di Mode AI).
-- Branding "Gemini" di layar Mode AI masih ada (bagian UI).
-- Model default diganti karena `meta/llama-3.1-8b-instruct` sudah dihentikan di API NVIDIA. Model pengganti tidak mencantumkan bahasa Indonesia sebagai bahasa resmi; jika jawabannya kurang baik, ganti `NVIDIA_LLM_MODEL`.
-- STT/TTS memakai `speech_to_text` dan `flutter_tts`. `transcribe()` tersedia tetapi belum dihubungkan ke mikrofon (tidak ada perekam), dan TTS remote tidak diimplementasikan.
-- Error diumumkan setelah 2 percobaan, jadi timeout bisa memakan ±31 detik.
-- Nama lokasi diambil dari OpenStreetMap Nominatim (koordinat dikirim ke layanan itu); gagal → koordinat disebutkan.
-- Pengenalan suara offline bergantung pada paket bahasa di HP.
-- `google_generative_ai` dihapus dari `pubspec.yaml`; `provider` dan `intl` ditambahkan.
-- `AndroidManifest.xml` tidak diubah: permission dan `<queries>` sudah lengkap.
+## Pengujian
+
+```bash
+flutter analyze
+flutter test
+```
+
+## Privasi & Keamanan
+
+- Jangan commit `.env` / API key ke repository.
+- `.env` dapat ikut terpaket sebagai asset aplikasi; **jangan membagikan APK** yang berisi key pribadi.
+- Data lokasi/koordinat diproses untuk fitur lokasi & cuaca (geocoding/cuaca melalui layanan pihak ketiga sesuai fitur yang dipakai).
+- Mode AI dibatasi topik dan memiliki batas harian (`AI_DAILY_LIMIT`).
+
+## Kontribusi
+
+1. Buat branch fitur dari `main`.
+2. Pastikan `flutter analyze` dan `flutter test` lulus.
+3. Buat Pull Request dengan deskripsi perubahan yang jelas.
+
+## Lisensi
+
+Belum ditentukan. Tambahkan file `LICENSE` sesuai kebutuhan proyek.
