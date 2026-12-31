@@ -2,11 +2,15 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+// ──────────────────────────────────────────────────────────────
+//  LENTERA WORDMARK
+// ──────────────────────────────────────────────────────────────
+
 /// Wordmark "LENTERA" (di Figma berupa text-path vektor).
 ///
 /// Letakkan hasil ekspor Figma (node 2:55) di
-/// assets/images/lentera_wordmark.png. Selama berkas belum ada, dipakai
-/// teks Atkinson Hyperlegible sebagai pengganti sementara.
+/// assets/images/lentera_wordmark.png. Selama berkas belum ada,
+/// dipakai teks Atkinson Hyperlegible sebagai pengganti sementara.
 class LenteraWordmark extends StatelessWidget {
   const LenteraWordmark({super.key});
 
@@ -25,10 +29,15 @@ class LenteraWordmark extends StatelessWidget {
   }
 }
 
+// ──────────────────────────────────────────────────────────────
+//  IKON GEMINI
+// ──────────────────────────────────────────────────────────────
+
 /// Ikon Gemini berwarna. Aset resmi: assets/images/gemini_icon.png
-/// (ekspor dari Figma). Pengganti sementara: bintang 4 sudut bergradien.
+/// (ekspor dari Figma).
 class GeminiIcon extends StatelessWidget {
   const GeminiIcon({super.key, this.size = 52});
+
   final double size;
 
   @override
@@ -61,6 +70,10 @@ class GeminiWordmark extends StatelessWidget {
     );
   }
 }
+
+// ──────────────────────────────────────────────────────────────
+//  SPARKLE PAINTER
+// ──────────────────────────────────────────────────────────────
 
 class _SparklePainter extends CustomPainter {
   @override

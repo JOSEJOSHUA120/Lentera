@@ -35,6 +35,13 @@ class SpeechText {
     return lines.join(' ').replaceAll(_spaces, ' ').trim();
   }
 
+  /// Memecah teks menjadi daftar kalimat (untuk navigasi screen reader).
+  /// Titik di dalam angka (3.14) tidak memecah kalimat.
+  static List<String> sentences(String text) => forSpeech(text)
+      .split(RegExp(r'(?<=[.!?])\s+'))
+      .where((s) => s.trim().isNotEmpty)
+      .toList();
+
   /// Memecah teks menjadi potongan <= [maxLen] karakter pada batas kalimat,
   /// agar batas panjang TTS Android tidak terlampaui dan pembacaan mudah
   /// dihentikan.

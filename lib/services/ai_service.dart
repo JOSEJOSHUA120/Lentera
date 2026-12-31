@@ -2,342 +2,283 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show SocketException;
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/app_config.dart';
-import '../core/app_log.dart';
+import '../core/speech_text.dart';
+import '../voice/speech_ports.dart';
 
-// ──────────────────────────────────────────────────────────────────────────────
-//  ENUM & EXCEPTION
-// ──────────────────────────────────────────────────────────────────────────────
-
-/// Jenis kegagalan layanan AI.
-enum AiFailure {
-  /// Belum ada backend URL atau API Key yang dikonfigurasi.
-  notConfigured,
-
-  /// Perangkat offline atau jaringan tidak dapat dijangkau.
-  offline,
-
-  /// Permintaan ke server AI melebihi batas waktu (timeout).
-  timeout,
-
-  /// Batas kuota request tercapai (HTTP 429).
-  rateLimited,
-
-  /// Kesalahan pada sisi server / API.
-  server,
-
-  /// AI tidak memberikan teks jawaban (respons kosong).
-  empty,
-
-  /// Permintaan sengaja dibatalkan (misal: pengguna menekan tombol interupsi
-  /// atau berpindah mode saat request sedang berlangsung).
-  cancelled,
-}
+enum AiError { network, timeout, auth, model, rateLimit, server, empty, config }
 
 class AiException implements Exception {
-  const AiException(this.failure, [this.message]);
-  final AiFailure failure;
-  final String? message;
-
+  AiException(this.message, [this.statusCode]);
+  final String message;
+  final int? statusCode;
   @override
-  String toString() =>
-      'AiException(${failure.name}${message != null ? ': $message' : ''})';
+  String toString() => message;
 }
-
-// ──────────────────────────────────────────────────────────────────────────────
-//  ABSTRACT INTERFACE
-// ──────────────────────────────────────────────────────────────────────────────
 
 abstract class AiService {
-  /// Mengirim pertanyaan ke AI dan mengembalikan teks jawaban.
+  /// Tidak melempar: kegagalan dikembalikan sebagai string yang dapat
+  /// diperiksa lewat [errorOf], agar controller bisa mencoba ulang.
   Future<String> ask(String question);
+  Future<String> transcribe(String audioPath);
+  Future<void> speak(String text, {bool assertive = false});
 
-  /// Membatalkan permintaan aktif (mis. saat pindah mode atau interupsi suara).
+  AiError? errorOf(String result);
+  String? cachedAnswer(String question);
+  String get modelName;
+  String get providerName;
+  int get historyCount;
+
+  /// 0 = jawaban terbaru, 1 = sebelumnya, dan seterusnya.
+  String? getHistoryAnswer(int index);
+  void clearHistory();
   void cancel();
-
-  /// Status apakah ada permintaan yang sedang berlangsung.
-  bool get isLoading => false;
+  void startConnectionMonitoring(void Function(bool online) onChanged);
+  void stopConnectionMonitoring();
+  void enqueueOffline(String question);
+  String? takeOffline();
+  void dispose();
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-//  IMPLEMENTATION: Gemini (Dual Mode: Proxy Backend / Direct API)
-// ──────────────────────────────────────────────────────────────────────────────
-
-/// Layanan AI Gemini yang fleksibel dan aman:
-/// 1. **Mode Proxy**: Menggunakan endpoint Cloudflare Worker yang menyembunyikan
-///    API key (cocok untuk produksi).
-/// 2. **Mode Direct Gemini**: Menggunakan Google Generative AI API secara langsung
-///    dengan API Key (cocok untuk pengembangan/testing tanpa perlu deploy backend).
-class GeminiProxyService implements AiService {
-  GeminiProxyService({
-    String? endpoint,
-    String? clientToken,
-    String? apiKey,
-    String? model,
+class NvidiaAiService implements AiService {
+  NvidiaAiService({
+    required this.output,
     http.Client Function()? clientFactory,
-    Duration? timeout,
-  }) : _endpoint = endpoint ?? AppConfig.aiEndpoint,
-       _token = clientToken ?? AppConfig.clientToken,
-       _apiKey = apiKey ?? AppConfig.geminiApiKey,
-       _model = model ?? AppConfig.geminiModel,
-       _factory = clientFactory ?? http.Client.new,
-       _timeout = timeout ?? AppConfig.aiTimeout;
+  }) : _factory = clientFactory ?? http.Client.new;
 
-  final String _endpoint;
-  final String _token;
-  final String _apiKey;
-  final String _model;
+  static const _prefix = '__AI_ERROR__:';
+  static const _maxPairs = 4;
+
+  final SpeechOutput output;
   final http.Client Function() _factory;
-  final Duration _timeout;
 
-  http.Client? _active;
-  bool _cancelled = false;
-  bool _isLoading = false;
-
-  /// Memeriksa apakah mode proxy aktif dan valid.
-  bool get _isProxyMode {
-    final uri = Uri.tryParse(_endpoint);
-    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
-  }
-
-  /// Memeriksa apakah mode direct Google Gemini API aktif.
-  bool get _isDirectGeminiMode => _apiKey.trim().isNotEmpty;
-
-  /// Memeriksa apakah salah satu konfigurasi AI tersedia.
-  bool get isConfigured => _isProxyMode || _isDirectGeminiMode;
+  final List<({String question, String answer})> _history = [];
+  final Map<String, String> _cache = {};
+  final List<String> _offlineQueue = [];
+  final Set<http.Client> _active = {};
+  Timer? _checker;
+  bool _online = true;
+  int _generation = 0;
 
   @override
-  bool get isLoading => _isLoading;
+  String get providerName => 'NVIDIA NIM';
+  @override
+  String get modelName => AppConfig.nvidiaLlmModel;
+  @override
+  int get historyCount => _history.length;
+
+  @override
+  AiError? errorOf(String result) => result.startsWith(_prefix)
+      ? AiError.values.byName(result.substring(_prefix.length))
+      : null;
+
+  String _fail(AiError e) => '$_prefix${e.name}';
+
+  Map<String, String> get _auth =>
+      {'Authorization': 'Bearer ${AppConfig.nvidiaApiKey}'};
+
+  @override
+  String? cachedAnswer(String question) =>
+      _cache[question.trim().toLowerCase()];
 
   @override
   Future<String> ask(String question) async {
-    // 1. Validasi input — cegah pengiriman string kosong ke server
-    final trimmed = question.trim();
-    if (trimmed.isEmpty) {
-      throw const AiException(
-        AiFailure.empty,
-        'Pertanyaan tidak boleh kosong.',
-      );
+    final q = question.trim();
+    if (q.isEmpty) return _fail(AiError.empty);
+    if (!AppConfig.isAiConfigured) return _fail(AiError.config);
+
+    final key = q.toLowerCase();
+    final cached = _cache[key];
+    if (cached != null) {
+      _remember(q, cached);
+      return cached;
     }
 
-    // 2. Validasi konfigurasi
-    if (!isConfigured) {
-      AppLog.d('AI', 'Layanan AI belum dikonfigurasi (URL / API Key kosong).');
-      throw const AiException(
-        AiFailure.notConfigured,
-        'Layanan AI belum dikonfigurasi.',
-      );
-    }
-
-    // 3. Pencegahan race-condition: tutup request lama sebelum memulai yang baru
-    _active?.close();
-    _active = null;
-    _cancelled = false;
-    _isLoading = true;
-
-    final client = _factory();
-    _active = client;
-
-    try {
-      if (_cancelled) throw const AiException(AiFailure.cancelled);
-
-      // Jalankan sesuai mode yang dikonfigurasi
-      final String answer;
-      if (_isProxyMode) {
-        answer = await _askProxy(client, trimmed);
-      } else {
-        answer = await _askDirectGemini(client, trimmed);
-      }
-
-      if (_cancelled) throw const AiException(AiFailure.cancelled);
-      return answer;
-    } on AiException {
-      rethrow;
-    } on TimeoutException {
-      AppLog.d('AI', 'Permintaan timeout setelah ${_timeout.inSeconds} detik');
-      throw const AiException(AiFailure.timeout, 'Waktu tunggu AI habis.');
-    } on SocketException {
-      AppLog.d(
-        'AI',
-        _cancelled ? 'Koneksi socket dibatalkan' : 'Offline (socket)',
-      );
-      throw AiException(
-        _cancelled ? AiFailure.cancelled : AiFailure.offline,
-        'Koneksi internet bermasalah.',
-      );
-    } on http.ClientException {
-      AppLog.d(
-        'AI',
-        _cancelled ? 'Client HTTP dibatalkan' : 'Client HTTP error',
-      );
-      throw AiException(
-        _cancelled ? AiFailure.cancelled : AiFailure.offline,
-        'Gagal menghubungi server.',
-      );
-    } on FormatException catch (e) {
-      AppLog.d('AI', 'Format JSON rusak: $e');
-      throw const AiException(AiFailure.server, 'Format data tidak valid.');
-    } catch (e) {
-      AppLog.d('AI', 'Kesalahan tidak terduga: ${e.runtimeType}');
-      throw const AiException(AiFailure.server, 'Terjadi kesalahan sistem.');
-    } finally {
-      client.close();
-      if (identical(_active, client)) {
-        _active = null;
-        _isLoading = false;
-      }
-    }
-  }
-
-  /// Request via Cloudflare Worker Proxy
-  Future<String> _askProxy(http.Client client, String question) async {
-    final uri = Uri.parse(_endpoint);
-    AppLog.d('AI', 'Mengirim pertanyaan via Proxy (${uri.host})...');
-
-    final res = await client
-        .post(
-          uri,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            if (_token.isNotEmpty) 'X-Lentera-Token': _token,
-          },
-          body: jsonEncode({'question': question, 'language': 'id'}),
-        )
-        .timeout(_timeout);
-
-    if (_cancelled) throw const AiException(AiFailure.cancelled);
-
-    if (res.statusCode == 401 || res.statusCode == 403) {
-      AppLog.d('AI', 'Token proxy tidak valid: HTTP ${res.statusCode}');
-      throw const AiException(
-        AiFailure.notConfigured,
-        'Token autentikasi AI salah atau kedaluwarsa.',
-      );
-    }
-
-    if (res.statusCode == 429) {
-      AppLog.d('AI', 'Rate limited di proxy: HTTP 429');
-      throw const AiException(AiFailure.rateLimited);
-    }
-
-    if (res.statusCode != 200) {
-      AppLog.d('AI', 'Proxy error: HTTP ${res.statusCode}');
-      throw const AiException(AiFailure.server);
-    }
-
-    final json = jsonDecode(utf8.decode(res.bodyBytes));
-    final answer = json is Map<String, dynamic> ? json['answer'] : null;
-
-    if (answer is! String || answer.trim().isEmpty) {
-      AppLog.d('AI', 'Jawaban kosong dari proxy.');
-      throw const AiException(AiFailure.empty);
-    }
-
-    return answer.trim();
-  }
-
-  /// Request langsung ke Google Gemini REST API (Google AI Studio)
-  Future<String> _askDirectGemini(http.Client client, String question) async {
-    final uri = Uri.parse(
-      '${AppConfig.geminiBaseUrl}/$_model:generateContent?key=$_apiKey',
-    );
-    AppLog.d('AI', 'Mengirim pertanyaan direct ke Gemini ($_model)...');
-
-    final payload = {
-      'systemInstruction': {
-        'parts': [
-          {'text': AppConfig.aiSystemPrompt},
+    final url = Uri.parse('${AppConfig.nvidiaBaseUrl}/chat/completions');
+    final body = <String, Object>{
+      'model': modelName,
+      'messages': [
+        {'role': 'system', 'content': AppConfig.aiSystemPrompt},
+        for (final h in _history) ...[
+          {'role': 'user', 'content': h.question},
+          {'role': 'assistant', 'content': h.answer},
         ],
-      },
-      'contents': [
-        {
-          'role': 'user',
-          'parts': [
-            {'text': question},
-          ],
-        },
+        {'role': 'user', 'content': q},
       ],
-      'generationConfig': {'temperature': 0.4, 'maxOutputTokens': 1024},
+      'temperature': 0.3,
+      'max_tokens': 512,
+      // Matikan "berpikir" Nemotron agar jawaban cepat dan tidak kosong.
+      // Hanya untuk NVIDIA; provider lain menolak field ini.
+      if (url.host.endsWith('nvidia.com') && modelName.contains('nemotron'))
+        'chat_template_kwargs': {'enable_thinking': false},
     };
 
-    final res = await client
-        .post(
-          uri,
-          headers: {'Content-Type': 'application/json; charset=utf-8'},
-          body: jsonEncode(payload),
-        )
-        .timeout(_timeout);
+    final generation = _generation;
+    final client = _factory();
+    _active.add(client);
+    try {
+      debugPrint('[NVIDIA] POST $url');
+      final res = await client
+          .post(url,
+              headers: {..._auth, 'Content-Type': 'application/json'},
+              body: jsonEncode(body))
+          .timeout(AppConfig.aiTimeout);
+      _log(res.statusCode, res.bodyBytes);
 
-    if (_cancelled) throw const AiException(AiFailure.cancelled);
-
-    if (res.statusCode == 401 || res.statusCode == 403) {
-      AppLog.d('AI', 'API Key Gemini ditolak: HTTP ${res.statusCode}');
-      throw const AiException(
-        AiFailure.notConfigured,
-        'Kunci API Gemini tidak valid atau tidak diizinkan.',
-      );
-    }
-
-    if (res.statusCode == 429) {
-      AppLog.d('AI', 'Gemini Quota Exceeded: HTTP 429');
-      throw const AiException(AiFailure.rateLimited);
-    }
-
-    if (res.statusCode != 200) {
-      AppLog.d('AI', 'Gemini HTTP error: ${res.statusCode} - ${res.body}');
-      throw const AiException(AiFailure.server);
-    }
-
-    final json = jsonDecode(utf8.decode(res.bodyBytes));
-    if (json is! Map<String, dynamic>) {
-      throw const AiException(
-        AiFailure.server,
-        'Format respons bukan JSON objek.',
-      );
-    }
-
-    final candidates = json['candidates'];
-    if (candidates is! List || candidates.isEmpty) {
-      AppLog.d('AI', 'Tidak ada kandidat jawaban dalam respons Gemini.');
-      throw const AiException(AiFailure.empty);
-    }
-
-    final firstCandidate = candidates.first;
-    if (firstCandidate is! Map<String, dynamic>) {
-      throw const AiException(AiFailure.empty);
-    }
-
-    final content = firstCandidate['content'];
-    final parts = content is Map<String, dynamic> ? content['parts'] : null;
-    if (parts is! List || parts.isEmpty) {
-      throw const AiException(AiFailure.empty);
-    }
-
-    final textParts = <String>[];
-    for (final p in parts) {
-      if (p is Map<String, dynamic> && p['text'] is String) {
-        textParts.add(p['text'] as String);
+      if (res.statusCode != 200) return _fail(_mapStatus(res.statusCode));
+      final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map;
+      final choices = data['choices'] as List?;
+      final message = choices == null || choices.isEmpty
+          ? null
+          : (choices.first as Map)['message'] as Map?;
+      final answer = _cleanTextForTTS(message?['content'] as String? ?? '');
+      if (answer.isEmpty) return _fail(AiError.empty);
+      if (generation == _generation) {
+        _remember(q, answer);
+        _cache[key] = answer;
       }
+      return answer;
+    } on TimeoutException {
+      return _fail(AiError.timeout);
+    } on SocketException {
+      return _fail(AiError.network);
+    } on http.ClientException {
+      return _fail(AiError.network);
+    } catch (e) {
+      debugPrint('[NVIDIA] gagal: ${e.runtimeType}');
+      return _fail(AiError.server);
+    } finally {
+      _active.remove(client);
+      client.close();
     }
+  }
 
-    final answer = textParts.join('').trim();
-    if (answer.isEmpty) {
-      AppLog.d('AI', 'Teks jawaban Gemini kosong setelah diekstrak.');
-      throw const AiException(AiFailure.empty);
+  /// Isi body hanya dicetak pada build debug (dapat memuat jawaban pengguna).
+  void _log(int status, List<int> bytes) {
+    debugPrint('[NVIDIA] status=$status');
+    if (kDebugMode) {
+      debugPrint('[NVIDIA] body=${utf8.decode(bytes, allowMalformed: true)}');
     }
+  }
 
-    return answer;
+  AiError _mapStatus(int s) => switch (s) {
+        401 || 403 => AiError.auth,
+        404 || 410 => AiError.model,
+        429 => AiError.rateLimit,
+        _ => AiError.server,
+      };
+
+  void _remember(String q, String a) {
+    _history.add((question: q, answer: a));
+    while (_history.length > _maxPairs) {
+      _history.removeAt(0);
+    }
+  }
+
+  String _cleanTextForTTS(String text) => SpeechText.forDisplay(text
+      .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
+      .replaceAll(RegExp(r'\[[^\]]*\]'), ''));
+
+  /// Untuk provider yang menyediakan REST transkripsi. Mengembalikan ''
+  /// bila tidak dikonfigurasi atau gagal. Alur mikrofon bawaan memakai
+  /// speech_to_text di perangkat.
+  @override
+  Future<String> transcribe(String audioPath) async {
+    if (AppConfig.nvidiaSttModel.isEmpty || !AppConfig.isAiConfigured) return '';
+    final url = Uri.parse('${AppConfig.nvidiaBaseUrl}/audio/transcriptions');
+    final client = _factory();
+    try {
+      debugPrint('[NVIDIA] POST $url');
+      final request = http.MultipartRequest('POST', url)
+        ..headers.addAll(_auth)
+        ..fields['model'] = AppConfig.nvidiaSttModel
+        ..files.add(await http.MultipartFile.fromPath('file', audioPath));
+      final res = await http.Response.fromStream(
+              await client.send(request).timeout(AppConfig.httpTimeout))
+          .timeout(AppConfig.httpTimeout);
+      _log(res.statusCode, res.bodyBytes);
+      if (res.statusCode != 200) return '';
+      final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map;
+      return (data['text'] as String? ?? '').trim();
+    } catch (e) {
+      debugPrint('[NVIDIA] transkripsi gagal: ${e.runtimeType}');
+      return '';
+    } finally {
+      client.close();
+    }
   }
 
   @override
+  Future<void> speak(String text, {bool assertive = false}) =>
+      output.speak(text, assertive: assertive);
+
+  @override
+  String? getHistoryAnswer(int index) =>
+      index >= 0 && index < _history.length
+          ? _history[_history.length - 1 - index].answer
+          : null;
+
+  @override
+  void clearHistory() => _history.clear();
+
+  /// Menutup hanya request yang sedang berjalan.
+  @override
   void cancel() {
-    _cancelled = true;
-    _isLoading = false;
-    final client = _active;
-    _active = null;
-    client?.close();
-    AppLog.d('AI', 'Request AI dibatalkan.');
+    _generation++;
+    for (final c in _active.toList()) {
+      c.close();
+    }
+    _active.clear();
+  }
+
+  @override
+  void startConnectionMonitoring(void Function(bool online) onChanged) {
+    _checker?.cancel();
+    Future<void> check() async {
+      final client = _factory();
+      var online = true;
+      try {
+        // Status HTTP apa pun berarti server terjangkau.
+        await client
+            .get(Uri.parse('${AppConfig.nvidiaBaseUrl}/models'), headers: _auth)
+            .timeout(const Duration(seconds: 5));
+      } catch (_) {
+        online = false;
+      } finally {
+        client.close();
+      }
+      if (_checker != null && online != _online) {
+        _online = online;
+        onChanged(online);
+      }
+    }
+
+    _checker = Timer.periodic(
+        AppConfig.connectionCheckInterval, (_) => unawaited(check()));
+    unawaited(check());
+  }
+
+  @override
+  void stopConnectionMonitoring() {
+    _checker?.cancel();
+    _checker = null;
+  }
+
+  @override
+  void enqueueOffline(String question) {
+    if (!_offlineQueue.contains(question)) _offlineQueue.add(question);
+  }
+
+  @override
+  String? takeOffline() =>
+      _offlineQueue.isEmpty ? null : _offlineQueue.removeAt(0);
+
+  @override
+  void dispose() {
+    stopConnectionMonitoring();
+    cancel();
   }
 }

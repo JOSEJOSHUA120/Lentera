@@ -70,9 +70,25 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final accessible = MediaQuery.accessibleNavigationOf(context);
     return ListenableBuilder(
       listenable: c,
       builder: (context, _) {
+        if (accessible) {
+          return Scaffold(
+            body: SafeArea(
+              child: Column(
+                children: [
+                  Expanded(
+                    child: _Body(controller: c, accessibleMode: true),
+                  ),
+                  _AccessibleControls(controller: c),
+                ],
+              ),
+            ),
+          );
+        }
+
         final actions = <CustomSemanticsAction, VoidCallback>{
           if (c.mode == AppMode.basic) _toAi: () => c.switchMode(AppMode.ai),
           if (c.mode == AppMode.ai)
@@ -98,7 +114,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: c.onTap,
                 onLongPress: c.onLongPress,
                 onHorizontalDragEnd: _onDragEnd,
-                child: SafeArea(child: _Body(controller: c)),
+                child: SafeArea(
+                  child: _Body(controller: c, accessibleMode: false),
+                ),
               ),
             ),
           ),
@@ -109,19 +127,79 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _Body extends StatelessWidget {
-  const _Body({required this.controller});
+  const _Body({required this.controller, required this.accessibleMode});
   final LenteraController controller;
+  final bool accessibleMode;
 
   @override
   Widget build(BuildContext context) {
     final c = controller;
     final isAi = c.mode == AppMode.ai;
-    final answerLayout = isAi &&
-        c.status == VoiceStatus.speaking &&
-        c.question.isNotEmpty;
+    
+    // Selalu pakai VoiceLayout, tidak ada layout terpisah
+    return _VoiceLayout(
+      controller: c,
+      isAi: isAi,
+      accessibleMode: accessibleMode,
+    );
+  }
+}
 
-    if (answerLayout) return _AnswerLayout(controller: c);
-    return _VoiceLayout(controller: c, isAi: isAi);
+class _AccessibleControls extends StatelessWidget {
+  const _AccessibleControls({required this.controller});
+  final LenteraController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final isAi = controller.mode == AppMode.ai;
+    final isBusy = controller.status == VoiceStatus.speaking ||
+        controller.status == VoiceStatus.processing;
+    final isListening = controller.status == VoiceStatus.listening;
+
+    final primaryLabel = isListening
+        ? 'Sedang mendengarkan'
+        : isBusy
+            ? 'Hentikan dan dengarkan'
+            : 'Mulai mendengarkan';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: isListening
+                  ? null
+                  : (isBusy ? controller.interrupt : controller.onTap),
+              icon: Icon(isBusy ? Icons.stop : Icons.mic),
+              label: Text(primaryLabel),
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size.fromHeight(52),
+                backgroundColor: AppColors.statusDot,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              onPressed: () => controller.switchMode(
+                isAi ? AppMode.basic : AppMode.ai,
+              ),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                foregroundColor: AppColors.textPrimary,
+                side: const BorderSide(color: AppColors.textSecondary),
+              ),
+              child: Text(isAi ? 'Beralih ke Mode Dasar' : 'Beralih ke Mode AI'),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -139,9 +217,14 @@ class _ModeLabel extends StatelessWidget {
 /// Frame Figma: Mode Dasar (mendengarkan/memproses/berbicara) dan Mode AI
 /// (mendengarkan/memproses).
 class _VoiceLayout extends StatelessWidget {
-  const _VoiceLayout({required this.controller, required this.isAi});
+  const _VoiceLayout({
+    required this.controller,
+    required this.isAi,
+    required this.accessibleMode,
+  });
   final LenteraController controller;
   final bool isAi;
+  final bool accessibleMode;
 
   Widget _centerpiece() {
     final s = controller.status;
@@ -201,7 +284,10 @@ class _VoiceLayout extends StatelessWidget {
                     Text('Selamat Datang di Lentera',
                         textAlign: TextAlign.center, style: t.displaySmall),
                   Spacer(flex: g[1]),
-                  _centerpiece(),
+                  ExcludeSemantics(
+                    excluding: accessibleMode,
+                    child: _centerpiece(),
+                  ),
                   Spacer(flex: g[2]),
                   ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 58),
@@ -223,51 +309,4 @@ class _VoiceLayout extends StatelessWidget {
   }
 }
 
-/// Frame Figma "hasil Mode AI": gelembung pertanyaan + jawaban yang dapat
-/// digulir.
-class _AnswerLayout extends StatelessWidget {
-  const _AnswerLayout({required this.controller});
-  final LenteraController controller;
 
-  @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 44, 20, 32),
-      child: Column(
-        children: [
-          const _ModeLabel(true),
-          const SizedBox(height: 46),
-          Align(
-            alignment: Alignment.centerRight,
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 279),
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-              decoration: const BoxDecoration(
-                color: AppColors.questionBubble,
-                borderRadius: BorderRadius.only(
-                  topLeft: Radius.circular(30),
-                  topRight: Radius.zero,
-                  bottomLeft: Radius.circular(30),
-                  bottomRight: Radius.circular(30),
-                ),
-              ),
-              child: Text(controller.question, style: t.bodyLarge),
-            ),
-          ),
-          const SizedBox(height: 34),
-          Expanded(
-            child: SingleChildScrollView(
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: Text(controller.answer, style: t.bodyLarge),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          StatusIndicator(status: controller.status),
-        ],
-      ),
-    );
-  }
-}

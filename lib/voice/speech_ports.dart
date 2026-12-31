@@ -3,8 +3,12 @@
 abstract class SpeechOutput {
   /// Membacakan [text]. Future selesai saat pembacaan tuntas, dihentikan
   /// lewat [stop], atau gagal. Tidak pernah dua pembacaan bersamaan.
-  Future<void> speak(String text);
+  Future<void> speak(String text, {bool assertive = false});
   Future<void> stop();
+
+  /// Mengubah kecepatan bicara relatif terhadap laju saat ini (dalam rentang
+  /// aman TTS) dan mengembalikan kecepatan terbaru.
+  Future<double> adjustSpeechRate(double delta) async => 0.5;
 }
 
 enum SttReadiness { ready, denied, permanentlyDenied, unavailable }
@@ -22,6 +26,7 @@ abstract class SpeechInput {
     required void Function(SttEnd reason) onEnd,
     required Duration listenFor,
     required Duration pauseFor,
+    void Function()? onSpeechDetected,
   });
 
   /// Menghentikan sesi dan MELEPAS mikrofon; tidak ada callback setelahnya.

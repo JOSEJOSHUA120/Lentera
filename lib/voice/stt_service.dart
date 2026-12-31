@@ -10,12 +10,20 @@ class SttService implements SpeechInput {
   final SpeechToText _stt = SpeechToText();
   bool _initialized = false;
   String? _localeId;
+  bool _shortenedPause = false;
+  bool _speechSignaled = false;
+  Duration? _targetPauseFor;
 
   void Function(String, bool)? _onResult;
   void Function(SttEnd)? _onEnd;
+  void Function()? _onSpeechDetected;
 
   @override
   Future<SttReadiness> ensureReady() async {
+    if (_initialized && !await _stt.hasPermission) {
+      // Izin mungkin dicabut setelah inisialisasi awal; izinkan cek ulang.
+      _initialized = false;
+    }
     if (!_initialized) {
       // initialize() meminta izin mikrofon (dan pengenalan suara di iOS).
       _initialized = await _stt.initialize(
@@ -37,9 +45,9 @@ class SttService implements SpeechInput {
     return SttReadiness.unavailable;
   }
 
-  Future<String?> _pickIndonesianLocale() async {
+  Future<String> _pickIndonesianLocale() async {
     try {
-      final locales = await _stt.locales();
+      final locales = await _stt.locales().timeout(const Duration(seconds: 2));
       for (final l in locales) {
         final id = l.localeId.toLowerCase().replaceAll('-', '_');
         if (id == 'id_id') return l.localeId;
@@ -50,8 +58,9 @@ class SttService implements SpeechInput {
         }
       }
     } catch (_) {}
-    AppLog.d('STT', 'locale Indonesia tidak ditemukan');
-    return null;
+    // Fallback eksplisit ke Bahasa Indonesia agar recognizer online Android 13+
+    // tidak jatuh ke bahasa default sistem (mis. en-US).
+    return AppConfig.ttsLanguage;
   }
 
   @override
@@ -60,17 +69,44 @@ class SttService implements SpeechInput {
     required void Function(SttEnd reason) onEnd,
     required Duration listenFor,
     required Duration pauseFor,
+    void Function()? onSpeechDetected,
   }) async {
     _onResult = onResult;
     _onEnd = onEnd;
+    _onSpeechDetected = onSpeechDetected;
+    _shortenedPause = false;
+    _speechSignaled = false;
+    _targetPauseFor = pauseFor;
+
+    // Gunakan pauseFor = listenFor di awal agar plugin speech_to_text tidak
+    // memutus sesi setiap 3 detik sebelum pengguna mulai berbicara. Setelah kata
+    // pertama terdeteksi, changePauseFor memperpendek ke pauseFor target.
     await _stt.listen(
-      onResult: (r) => _onResult?.call(r.recognizedWords, r.finalResult),
-      localeId: _localeId,
-      listenFor: listenFor,
-      pauseFor: pauseFor,
+      onResult: (r) {
+        if (!_shortenedPause &&
+            r.recognizedWords.trim().isNotEmpty &&
+            _targetPauseFor != null &&
+            _stt.isListening) {
+          _shortenedPause = true;
+          try {
+            _stt.changePauseFor(_targetPauseFor!);
+          } catch (_) {}
+        }
+        _onResult?.call(r.recognizedWords, r.finalResult);
+      },
+      onSoundLevelChange: (level) {
+        if (!_speechSignaled && level >= 3.5) {
+          _speechSignaled = true;
+          _onSpeechDetected?.call();
+        }
+      },
       listenOptions: SpeechListenOptions(
+        localeId: _localeId,
+        listenFor: listenFor,
+        pauseFor: listenFor,
         partialResults: true,
         cancelOnError: true,
+        listenMode: ListenMode.dictation,
       ),
     );
   }
@@ -87,6 +123,7 @@ class SttService implements SpeechInput {
   }
 
   void _handleError(SpeechRecognitionError e) {
+    AppLog.d('STT', 'error: ${e.errorMsg}');
     switch (e.errorMsg) {
       case 'error_no_match':
         _fire(SttEnd.noMatch);
@@ -101,6 +138,7 @@ class SttService implements SpeechInput {
         _fire(SttEnd.network);
       case 'error_language_not_supported':
       case 'error_language_unavailable':
+        _localeId = null;
         _fire(SttEnd.unavailable);
       default:
         _fire(SttEnd.error);
@@ -109,10 +147,16 @@ class SttService implements SpeechInput {
 
   @override
   Future<void> cancel() async {
+    final wasListening = _stt.isListening;
     _onEnd = null;
     _onResult = null;
+    _onSpeechDetected = null;
     try {
       await _stt.cancel();
     } catch (_) {}
+    if (wasListening) {
+      // Beri jeda singkat agar AudioRecord & beep OS selesai sebelum TTS mulai.
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+    }
   }
 }

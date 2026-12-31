@@ -11,10 +11,15 @@ dependencies:
     sdk: flutter
   cupertino_icons: ^1.0.8
   speech_to_text: ^7.3.0     # STT (Speech-to-Text)
-  flutter_tts: ^4.2.3        # TTS (Text-to-Speech)
+  flutter_tts: ^4.2.5        # TTS (Text-to-Speech) - upgrade ke versi 6.x mendukung Built-in Kotlin
   geolocator: ^14.0.2        # lokasi perangkat
   permission_handler: ^12.0.1 # deteksi izin ditolak permanen + buka pengaturan
-  http: ^1.5.0               # klien HTTPS (cuaca + proxy Gemini)
+  http: ^1.5.0               # klien HTTPS (cuaca + AI)
+  
+  
+  flutter_dotenv: ^6.0.2
+  provider: ^6.1.5
+  intl: ^0.20.2
 
 dev_dependencies:
   flutter_test:
@@ -24,6 +29,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - .env
     - assets/images/
   fonts:
     - family: AtkinsonHyperlegible

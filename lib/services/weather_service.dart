@@ -177,13 +177,10 @@ abstract class WeatherProvider {
 class OpenMeteoService implements WeatherProvider {
   OpenMeteoService({
     http.Client Function()? clientFactory,
-    int maxRetries = 2,
-    Duration retryDelay = const Duration(seconds: 2),
-    Duration requestTimeout = const Duration(seconds: 10),
-  })  : _factory = clientFactory ?? http.Client.new,
-        _maxRetries = maxRetries,
-        _retryDelay = retryDelay,
-        _requestTimeout = requestTimeout;
+    this._maxRetries = 2,
+    this._retryDelay = const Duration(seconds: 2),
+    this._requestTimeout = const Duration(seconds: 10),
+  }) : _factory = clientFactory ?? http.Client.new;
 
   final http.Client Function() _factory;
   final int _maxRetries;

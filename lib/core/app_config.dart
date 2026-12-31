@@ -1,97 +1,55 @@
-/// Konfigurasi terpusat aplikasi LENTERA.
-///
-/// Nilai rahasia / endpoint dapat dikirim saat build menggunakan `--dart-define`:
-///
-/// 1. Menggunakan Backend Proxy Cloudflare Worker (Direkomendasikan untuk Production):
-///    ```bash
-///    flutter run \
-///      --dart-define=LENTERA_AI_URL=https://lentera-ai.example.workers.dev \
-///      --dart-define=LENTERA_CLIENT_TOKEN=token-klien
-///    ```
-///
-/// 2. Menggunakan Direct Google Gemini API (Mudah untuk Development / Testing):
-///    ```bash
-///    flutter run \
-///      --dart-define=GEMINI_API_KEY=AIzaSy... \
-///      --dart-define=GEMINI_MODEL=gemini-1.5-flash
-///    ```
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+
+/// Konfigurasi terpusat. Nilai AI dibaca dari `.env` (atau --dart-define).
+/// Format API key tidak divalidasi; cukup tidak kosong.
 class AppConfig {
   const AppConfig._();
 
-  // ──────────────────────────────────────────────────────────────────────────
-  //  KONFIGURASI AI (GEMINI PROXY & DIRECT API)
-  // ──────────────────────────────────────────────────────────────────────────
-
-  /// Endpoint backend proxy AI (mis. Cloudflare Worker).
-  static const String aiEndpoint = String.fromEnvironment('LENTERA_AI_URL');
-
-  /// Token klien untuk autentikasi ke backend proxy (opsional bila diproteksi).
-  static const String clientToken =
-      String.fromEnvironment('LENTERA_CLIENT_TOKEN');
-
-  /// API Key Google Gemini untuk koneksi langsung (Google AI Studio).
-  /// Berguna saat pengembangan lokal tanpa perlu deploy Cloudflare Worker.
-  static const String geminiApiKey = String.fromEnvironment(
-    'GEMINI_API_KEY',
-    defaultValue: String.fromEnvironment('LENTERA_GEMINI_API_KEY'),
-  );
-
-  /// Model Gemini yang digunakan saat koneksi langsung.
-  /// Default: 'gemini-1.5-flash' (cepat, stabil, hemat kuota).
-  static const String geminiModel = String.fromEnvironment(
-    'GEMINI_MODEL',
-    defaultValue: 'gemini-1.5-flash',
-  );
-
-  /// URL dasar Google Generative Language API untuk direct request.
-  static const String geminiBaseUrl =
-      'https://generativelanguage.googleapis.com/v1beta/models';
-
-  /// System prompt untuk asisten suara LENTERA (khusus pengguna tunanetra).
-  /// Menjamin jawaban nyaman didengar lewat Text-to-Speech (TTS).
-  static const String aiSystemPrompt =
-      'Kamu adalah asisten suara untuk penyandang tunanetra di aplikasi LENTERA. '
-      'Jawab dalam bahasa Indonesia yang jelas, ringkas (maksimal sekitar 120 kata), '
-      'dan enak DIDENGAR. Jangan memakai markdown, tabel, daftar bernomor panjang, '
-      'emoji, tautan, atau penanda sitasi seperti [1]. Untuk informasi terkini, '
-      'sebutkan bila tidak yakin. Jangan mengaku selalu benar.';
-
-  /// Memeriksa apakah proxy backend telah dikonfigurasi.
-  static bool get isProxyConfigured {
-    final uri = Uri.tryParse(aiEndpoint);
-    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
+  static String _env(String key, [String fallback = '']) {
+    if (dotenv.isInitialized) {
+      final v = dotenv.maybeGet(key)?.trim();
+      if (v != null && v.isNotEmpty) return v;
+    }
+    return fallback;
   }
 
-  /// Memeriksa apakah API Key direct Gemini telah dikonfigurasi.
-  static bool get isDirectGeminiConfigured => geminiApiKey.trim().isNotEmpty;
+  static const _keyDefine = String.fromEnvironment('NVIDIA_API_KEY');
 
-  /// Memeriksa apakah fitur AI dapat digunakan (salah satu metode aktif).
-  static bool get isAiConfigured => isProxyConfigured || isDirectGeminiConfigured;
+  static String get nvidiaApiKey => _env('NVIDIA_API_KEY', _keyDefine);
+  static String get nvidiaBaseUrl =>
+      _env('NVIDIA_BASE_URL', 'https://integrate.api.nvidia.com/v1')
+          .replaceAll(RegExp(r'/+$'), '');
+  static String get nvidiaLlmModel =>
+      _env('NVIDIA_LLM_MODEL', 'nvidia/nemotron-3.5-lightning-30b-a3b');
 
-  // ──────────────────────────────────────────────────────────────────────────
-  //  DURASI & TIMEOUT
-  // ──────────────────────────────────────────────────────────────────────────
+  /// Kosong = pakai mesin suara di perangkat.
+  static String get nvidiaSttModel => _env('NVIDIA_STT_MODEL');
+  static String get nvidiaTtsModel => _env('NVIDIA_TTS_MODEL');
 
-  /// Durasi splash screen (spesifikasi: 3 detik).
+  static bool get isAiConfigured => nvidiaApiKey.isNotEmpty;
+
+  static const String aiSystemPrompt =
+      'Kamu adalah asisten suara untuk penyandang tunanetra di aplikasi LENTERA. '
+      'Selalu jawab dalam bahasa Indonesia yang jelas dan ringkas (maksimal '
+      'sekitar 120 kata). Untuk hitungan, sebutkan hasilnya langsung. Jangan '
+      'memakai markdown, tabel, emoji, tautan, atau penanda sitasi. Bila tidak '
+      'yakin, katakan tidak yakin.';
+
   static const Duration splashDuration = Duration(seconds: 3);
-
-  /// Batas menunggu ucapan yang valid (spesifikasi: 10 detik).
-  static const Duration listenWindow = Duration(seconds: 10);
-
-  /// Batas panjang satu sesi pengenalan (setelah pengguna mulai bicara).
+  static const Duration listenWindow = Duration(seconds: 8);
   static const Duration recognizerListenFor = Duration(seconds: 20);
   static const Duration recognizerPauseFor = Duration(seconds: 3);
-
-  /// Batas waktu request HTTP umum (misal cuaca / geocoding).
   static const Duration httpTimeout = Duration(seconds: 10);
-
-  /// Batas waktu request ke AI (25 detik untuk respon AI).
-  static const Duration aiTimeout = Duration(seconds: 25);
-
-  // ──────────────────────────────────────────────────────────────────────────
-  //  LOCALE & SUARA
-  // ──────────────────────────────────────────────────────────────────────────
+  static const Duration aiTimeout = Duration(seconds: 15);
+  static const Duration retryDelay = Duration(seconds: 1);
+  static const Duration connectionCheckInterval = Duration(seconds: 30);
 
   static const String sttLocalePrefix = 'id';
   static const String ttsLanguage = 'id-ID';
+
+  /// Laju polite (status/netral) dan assertive (error).
+  static const double defaultSpeechRate = 0.45;
+  static const double assertiveSpeechRate = 0.55;
+  static const double minSpeechRate = 0.3;
+  static const double maxSpeechRate = 0.8;
 }
