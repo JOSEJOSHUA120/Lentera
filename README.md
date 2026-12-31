@@ -1,103 +1,47 @@
-# LENTERA — Layanan Informasi Harian Ramah Akses
+# LENTERA
+Layanan Informasi Harian Ramah Akses bagi Tunanetra (Flutter, Android).
 
-Aplikasi informasi harian berbasis suara LENTERA3 Dio Kurniawan Dan Jose Joshua Hutagaol (_voice-first_, _accessibility-first_) untuk penyandang tunanetra.
-Flutter/Dart. Desain: Figma "Lentera-PBL3 - Manual" (nilai warna/font/ukuran dibaca langsung dari Figma).
+> **Jangan commit `.env` / `.env.old` ke Git. Jangan paste API key ke chat atau screenshot.**
+> Key Gemini lama pernah tertulis di `.env.example`: **cabut (revoke)** di Google AI Studio.
+> `.env` ikut terbungkus di dalam APK (asset), jadi jangan bagikan APK berisi key Anda.
 
 ## Menjalankan
-
-```bash
-flutter pub get
-flutter run \
-  --dart-define=LENTERA_AI_URL=https://<worker-anda>.workers.dev \
-  --dart-define=LENTERA_CLIENT_TOKEN=<token-klien>
-flutter analyze && dart format . && flutter test
+1. Ekstrak ke folder baru. Rename `.env` lama (berisi key Gemini) menjadi `.env.old` bila masih ingin disimpan.
+2. Di ZIP ini `.env` sudah disalin dari `.env.example`.
+3. Isi `NVIDIA_API_KEY` di `.env` (dari build.nvidia.com).
+4. Verifikasi key dan model (opsional, sebelum `flutter run`):
 ```
-
-Tanpa `LENTERA_AI_URL`, Mode Dasar tetap berfungsi; Mode AI menjawab "Layanan AI belum dikonfigurasi".
-
-### Backend Gemini (folder `backend/cloudflare-worker`)
-
-```bash
-cd backend/cloudflare-worker
-npx wrangler secret put GEMINI_API_KEY   # kunci dari Google AI Studio
-npx wrangler secret put CLIENT_TOKEN     # token bersama (pembatas dasar, bukan rahasia kuat)
-npx wrangler deploy
+curl -X POST https://integrate.api.nvidia.com/v1/chat/completions \
+  -H "Authorization: Bearer KEY_ANDA" -H "Content-Type: application/json" \
+  -d '{"model":"nvidia/nemotron-3.5-lightning-30b-a3b","messages":[{"role":"user","content":"10 + 10"}],"chat_template_kwargs":{"enable_thinking":false}}'
 ```
+   Jawaban berisi `20` = valid. 401/403 = key salah. 404/410 = model salah atau sudah dihentikan. Timeout = jaringan.
+5. `flutter clean`
+6. `flutter pub get`
+7. `flutter run` (hot reload tidak membaca ulang `.env`)
+8. Di Mode AI ucapkan "10 tambah 10" → dijawab "20".
+9. Jika gagal, lihat log `[NVIDIA] status=... body=...`.
 
-Aktifkan _rate limiting_ Cloudflare per IP. Model default `gemini-2.5-flash` — **verifikasi** model yang masih tersedia (`GEMINI_MODEL`).
-Grounding Google Search aktif secara default (`ENABLE_SEARCH=false` untuk mematikan).
+Daftar model yang tersedia: `curl https://integrate.api.nvidia.com/v1/models -H "Authorization: Bearer KEY_ANDA"`
 
-### iOS (belum dikonfigurasi penuh)
+Membuat .rar: WinRAR → klik kanan folder `Lentera3` → Add to archive → RAR. Hapus `.env` dan `.env.old` dulu jika akan dibagikan.
 
-Setelah `flutter pub get` & `pod install` membuat `ios/Podfile`, tambahkan pada `post_install` makro `permission_handler`:
-`PERMISSION_MICROPHONE=1`, `PERMISSION_SPEECH_RECOGNIZER=1`, `PERMISSION_LOCATION_WHENINUSE=1`. Info.plist sudah berisi teks izin.
+## Perintah suara
+jam berapa · hari apa · tanggal berapa · lokasi saya · cuaca hari ini · AI · mode dasar ·
+sebelumnya · berikutnya · ulangi · yang kedua · baca · berhenti · lanjut · kembali satu kalimat ·
+perlambat · percepat · coba lagi / muat ulang · batalkan · buka pengaturan lokasi · bantuan
 
-### Aset merek (perlu diekspor dari Figma)
+Mikrofon tidak aktif saat aplikasi berbicara: ketuk layar untuk menyela, lalu ucapkan perintah.
 
-Sandbox pengembangan tidak dapat mengunduh dari Figma, sehingga tiga aset berikut memakai **pengganti sementara**.
-Ekspor dari Figma (PNG @3x) ke `assets/images/`; aplikasi otomatis memakainya:
-| Berkas | Node Figma | Pengganti sementara |
-|---|---|---|
-| `lentera_wordmark.png` | `2:55` | teks Atkinson Hyperlegible 48 px |
-| `gemini_icon.png` | `16:127` / `41:150` | bintang 4 sudut bergradien |
-| `gemini_wordmark.png` | `16:128` | teks "Gemini" |
-
-## Struktur
-
-```
-lib/
-  main.dart, app.dart            # perakitan, tema, siklus hidup, splash -> home
-  core/                          # config, pesan suara, format waktu/tanggal, pembersih teks TTS, tema
-  state/lentera_controller.dart  # orkestrasi mode + sesi suara (sumber kebenaran tunggal)
-  voice/                         # antarmuka + implementasi STT/TTS
-  command/command_router.dart    # pengenalan maksud (murni, teruji)
-  services/                      # waktu/lokasi/cuaca (Open-Meteo)/klien proxy Gemini
-  ui/                            # splash, home (Mode Dasar & AI), widget
-test/                            # unit, controller (dengan fake), widget
-backend/cloudflare-worker/       # proxy Gemini
-```
-
-## Keputusan desain (dari audit Figma)
-
-- **Cuaca:** Open-Meteo (tanpa kunci, HTTPS). Berada di balik `WeatherProvider`, dapat diganti BMKG.
-- **Waktu:** "pukul sebelas lewat dua puluh satu menit siang, Waktu Indonesia Barat" (bukan "12 kurang 39 menit").
-- **Logo Gemini:** warna merek dikecualikan dari larangan aksen sian; tidak dipakai sebagai warna UI.
-- **Sitasi `[1, 2]` dan tautan (frame Figma hasil AI):** tidak ditampilkan/dibacakan karena tidak dapat dioperasikan pengguna tunanetra.
-- **Status idle/timeout dan error:** tidak ada di Figma → memakai layout yang sama, status berupa teks "Sentuh layar untuk mendengarkan" dengan titik berongga.
-- **Label "Mode Ai" di Figma** ditulis "Mode AI" agar konsisten dengan suara.
-- **Mode AI:** perintah dasar bentuk pendek persis ("jam berapa sekarang") dijawab lokal karena Gemini tidak tahu jam/lokasi perangkat.
-- **Menghentikan pembacaan:** karena mikrofon sengaja mati saat TTS (mencegah gema), interupsi lewat _suara_ tidak layak. Gantinya: tekan-tahan layar, atau aksi semantik "Hentikan dan dengarkan" di menu aksi TalkBack/VoiceOver. **Perlu persetujuan.**
-- **Teks status** 16 px mengikuti Figma; kontras terhitung (lihat bawah). Ukuran mengikuti skala teks sistem.
-- Titik status ungu `#8B5CF6` memiliki kontras 4,42:1 terhadap latar (elemen non-teks, ambang WCAG 3:1 terpenuhi; informasi status juga disampaikan teks dan suara).
-
-Kontras (WCAG, dihitung): teks utama 17,9:1 · sekunder 12,6:1 · status 18,7:1 · teks di gelembung 14,2:1 · ikon di lingkaran dalam 5,4:1.
-
-## Status pengerjaan (jujur)
-
-**Belum ada yang dikompilasi atau dijalankan.** Lingkungan penulis tidak memiliki Flutter/Dart SDK dan pub.dev diblokir,
-sehingga `flutter analyze`, `flutter test`, dan seluruh pengujian perangkat **belum pernah dijalankan**. Versi paket pada `pubspec.yaml`
-ditulis dari pengetahuan penulis dan **belum diverifikasi** terhadap pub.dev; pada Flutter 3.47/Dart 3.13 mungkin perlu
-penyesuaian API kecil. Langkah pertama Anda: `flutter pub get && flutter analyze && flutter test`, lalu kirim keluarannya agar diperbaiki.
-
-| #   | Kriteria penerimaan                      | Status                                                                |
-| --- | ---------------------------------------- | --------------------------------------------------------------------- |
-| 1–2 | Splash 3 dtk → Mode Dasar                | Kode + widget test ditulis; belum dijalankan                          |
-| 3–4 | Sambutan sekali, mendengarkan setelahnya | Kode + unit test (fake); belum dijalankan; belum di perangkat         |
-| 5   | Timeout 10 dtk                           | Kode + unit test (jendela dipendekkan); belum di perangkat            |
-| 6   | Sentuhan mendengarkan kembali            | Kode + unit test; belum di perangkat                                  |
-| 7–9 | Swipe/suara pindah mode + konfirmasi     | Kode + unit test; **konflik swipe vs TalkBack perlu uji perangkat**   |
-| 10  | Perintah suara pindah mode               | Router teruji (teks); akurasi STT Indonesia belum diuji               |
-| 11  | Layanan dasar                            | Kode; API cuaca/lokasi belum diuji nyata                              |
-| 12  | Gemini                                   | Kode + worker; butuh kredensial & deploy                              |
-| 13  | TTS tanpa tumpang tindih                 | Dijamin alur serial di kode; belum di perangkat                       |
-| 14  | Penanganan kegagalan                     | Kode; sebagian dengan fake; belum di perangkat                        |
-| 15  | Tanpa database/penyimpanan               | Terpenuhi (tidak ada penyimpanan; log tanpa isi ucapan)               |
-| 16  | Konsisten dengan Figma                   | Nilai dari Figma; **belum dibandingkan visual**; aset merek sementara |
-| 17  | Operasional tanpa navigasi visual        | Desain mendukung; **wajib uji TalkBack/VoiceOver nyata**              |
-
-## Risiko yang diketahui
-
-- Swipe satu jari diambil TalkBack; jalur setara: perintah suara + aksi semantik (sudah ada).
-- STT Android sering berhenti sendiri dan dapat berbunyi saat dimulai ulang; ada logika mulai-ulang dalam jendela 10 dtk.
-- TTS aplikasi dan TalkBack dapat berbicara bersamaan saat pembaca layar aktif — perlu diuji di perangkat.
-- Pengenalan bahasa Indonesia bergantung pada layanan perangkat.
+## Perbedaan dari spesifikasi
+- Nama file/class mengikuti kode asli (`command/command_router.dart`, `VoiceStatus`, `VoiceOrb`, dll).
+- UI tidak diubah, sehingga **tidak ada** tombol Coba Lagi/Batalkan/Muat Ulang/Pilih Lokasi/Pengaturan Lokasi, state `disabled` (ikon mic_off), ikon loading 50×40, atau kutipan baru. Fungsinya lewat ketuk/suara ("pilih lokasi" belum ada).
+- Ukuran loading tetap seperti asli (44 px; ikon 52 px di Mode AI).
+- Branding "Gemini" di layar Mode AI masih ada (bagian UI).
+- Model default diganti karena `meta/llama-3.1-8b-instruct` sudah dihentikan di API NVIDIA. Model pengganti tidak mencantumkan bahasa Indonesia sebagai bahasa resmi; jika jawabannya kurang baik, ganti `NVIDIA_LLM_MODEL`.
+- STT/TTS memakai `speech_to_text` dan `flutter_tts`. `transcribe()` tersedia tetapi belum dihubungkan ke mikrofon (tidak ada perekam), dan TTS remote tidak diimplementasikan.
+- Error diumumkan setelah 2 percobaan, jadi timeout bisa memakan ±31 detik.
+- Nama lokasi diambil dari OpenStreetMap Nominatim (koordinat dikirim ke layanan itu); gagal → koordinat disebutkan.
+- Pengenalan suara offline bergantung pada paket bahasa di HP.
+- `google_generative_ai` dihapus dari `pubspec.yaml`; `provider` dan `intl` ditambahkan.
+- `AndroidManifest.xml` tidak diubah: permission dan `<queries>` sudah lengkap.
